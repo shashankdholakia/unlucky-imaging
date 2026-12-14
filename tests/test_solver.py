@@ -106,3 +106,26 @@ def test_model_frame_matches_forward_model():
     dec.modes[:] = 0.1
     m = torch.fft.ifft2(dec.otf(dec.modes[2:3], dec.shifts[2:3])[0] * torch.fft.fft2(dec.obj)).real
     assert torch.allclose(dec.model_frame(2), (dec.masks * m).sum(0), atol=1e-4)
+
+
+def test_chi2_per_frame_averages_to_chi2_and_flags_a_bad_frame():
+    data, masks, wl, obj, gain, rvar = simulate('bayer')
+    data = data.copy()
+    data[5, 18:26, 18:26] += 300.0  # an artifact no PSF or shift of the object can explain
+    dec = PatchMFBD(data, masks, TEL, wl, gain=gain, read_variance=rvar, device='cpu', chunk=16)
+    dec.run(n_outer=4)
+    per = dec.chi2_per_frame()
+    assert per.shape == (data.shape[0],)
+    assert np.isclose(per.mean(), dec.chi2(), rtol=1e-4)
+    assert per[5] > 2 * np.median(per)
+    assert dec.frame_wavefront_rms().shape == (data.shape[0],)
+
+
+def test_stronger_wavefront_prior_shrinks_the_fitted_wavefronts():
+    data, masks, wl, obj, gain, rvar = simulate('bayer')
+    rms = []
+    for lam in (1e-4, 1.0):
+        dec = PatchMFBD(data, masks, TEL, wl, gain=gain, read_variance=rvar, device='cpu', chunk=16)
+        dec.run(n_outer=5, lam_modes=lam)
+        rms.append(np.median(dec.frame_wavefront_rms()))
+    assert rms[1] < 0.7 * rms[0]

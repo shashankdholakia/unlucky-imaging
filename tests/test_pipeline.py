@@ -39,6 +39,22 @@ def test_cli_run_and_frc(tmp_path, camera):
     assert out['chi2_history'].shape == (summary['patches_done'], 3)  # --outer 2: 3 object steps
     assert np.abs(out['channel_shifts']).max() < 0.5  # synthetic data have no dispersion
 
+    frames = np.genfromtxt(work / 'mfbd_frames.csv', delimiter=',', names=True)
+    assert len(frames) == summary['n_frames'] and out['frame_chi2'].shape == (summary['patches_done'], summary['n_frames'])
+
+    # a window of sharpness ranks: frames 6..13 of the stack, even ones only
+    main(['deconvolve', str(work), '--skip', '5', '--frames', '8', '--half', 'even', '--tag', '_w', '--outer', '1',
+          '--lam-modes', '1e-3', '--device', 'cpu'] + TEL_ARGS)
+    w = np.load(work / 'mfbd_w_even.npz')
+    assert w['frames'].tolist() == [5, 7, 9, 11]
+    wj = json.loads((work / 'mfbd_w_even.json').read_text())
+    assert wj['skip'] == 5 and wj['lam_modes'] == 1e-3
+
+    # results written elsewhere than the prepared stack
+    main(['deconvolve', str(work), '--frames', '4', '--outer', '1', '--out-dir', str(work / 'elsewhere'),
+          '--device', 'cpu'] + TEL_ARGS)
+    assert (work / 'elsewhere' / 'mfbd.npz').exists() and (work / 'elsewhere' / 'mfbd_target.tif').exists()
+
     frc = json.loads((work / 'frc.json').read_text())
     assert len(frc['channels']) == (3 if camera == 'bayer' else 1)
     assert (work / 'frc.png').exists()

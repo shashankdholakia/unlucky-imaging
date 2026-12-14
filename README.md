@@ -120,6 +120,7 @@ All files go to the work directory (`-o`).
 | `mfbd_loss.png` | χ²/N of every patch after every outer iteration, and its fractional decrease per iteration (has the fit converged?) |
 | `mfbd.npz` | unscaled restored image (`target`), the restored object before the ideal-telescope filter (`object`), the plain average of the frames (`mean`), the coverage map, frame list, channel shifts, χ²/N history per patch, the sharpest frame with its model and noise σ |
 | `mfbd_patches.csv` | per patch: χ²/N before and after fitting, rms wavefront, rms shift, run time |
+| `mfbd_frames.csv` | per frame: sharpness rank, video frame number, score, final χ²/N and rms wavefront (median and maximum over patches). A frame the model fails on stands out by its χ²/N, however blurred it is |
 | `mfbd.json` | all parameters and a run summary |
 | `aligned_stack.npy`, `prep.json`, `preview.png` | the prepared frames, their metadata and noise calibration, and a quick-look average |
 | `frc.png`, `frc.csv`, `frc.json` | resolution check (with `--frc` or the `frc` command) |
@@ -279,10 +280,13 @@ diffraction cutoff marked.
 |---|---|---|
 | `--keep` | 1000 | more frames give lower noise at roughly linear cost in time. MFBD models each frame's blur, so it can use poorer frames than lucky imaging would. |
 | `--frames` | all kept | deconvolve only the N sharpest prepared frames |
+| `--skip` | 0 | skip the S sharpest prepared frames first: `--skip 4000 --frames 2000` deconvolves sharpness ranks 4001–6000, to measure what frames of a given quality add |
 | `--outer` | 14 | outer (wavefront + object) iterations, see [the fitting algorithm](#4-the-fitting-algorithm). 8 is noticeably less sharp. Check in `mfbd_loss.png` that χ²/N has stopped falling. |
 | `--jmax` | 15 | must complete a Zernike order: 10, 15, 21, 28 |
 | `--patch`, `--stride` | 64, 32 | keep stride ≈ patch / 2. Must be even for color cameras. |
 | `--mu` | 1e-3 | larger = smoother, less noise near the resolution limit |
+| `--out-dir` | workdir | `deconvolve` only: write the results to another folder |
+| `--lam-modes` | 1e-2 | prior on each frame's Zernike coefficients; larger = wavefronts pulled toward zero (sharper PSFs, softer object) |
 | `--wavelengths` | 650,530,460 / 550 | see above |
 | `--target-aperture` | your aperture | see "The output image" |
 | `--no-align-channels` | off | keep the color channels as fitted (no dispersion correction) |

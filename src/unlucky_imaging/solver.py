@@ -322,6 +322,25 @@ class PatchMFBD:
             c = sum(2.0 * float(self._residual_loss(s, self.modes[s], self.shifts[s], O)) for s in self._chunks())
         return c / self.n_obs
 
+    def chi2_per_frame(self):
+        """Raw chi^2 / N of each frame, (K,) numpy array; their mean is chi2().
+
+        A frame whose fitted PSF explains it has chi^2/N near the patch's typical value however
+        blurred it is; a frame well above it is one the model fails on (wavefront beyond the
+        Zernike basis, a stalled fit, anisoplanatism, a registration error).
+        """
+        with torch.no_grad():
+            O = torch.fft.fft2(self.obj)
+            out = []
+            for s in self._chunks():
+                model = torch.fft.ifft2(self.otf(self.modes[s], self.shifts[s]) * O[None]).real
+                out.append((self.W[None] * (model - self.data[s, None]) ** 2).sum(dim=(1, 2, 3)))
+            return (torch.cat(out) / (self.n_obs / self.K)).cpu().numpy()
+
+    def frame_wavefront_rms(self):
+        """rms wavefront phase of each frame (radians at the reference wavelength), (K,) array."""
+        return self.modes.pow(2).sum(1).sqrt().cpu().numpy()
+
     def run(self, n_outer=14, cg_iter=25, adam_steps=40, mu=1e-3, p=4.0, lam_modes=1e-2,
             lr_modes=0.05, lr_shift=0.05, shift_only_outer=3, log=None):
         """Alternate object and wavefront steps; returns the chi^2/N after every object step."""

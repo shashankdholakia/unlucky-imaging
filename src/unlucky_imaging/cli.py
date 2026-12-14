@@ -60,8 +60,14 @@ def _add_deconv_args(p):
                    help='effective wavelength(s) in nm, comma separated: R,G,B for a color camera '
                         '(default 650,530,460), one value for monochrome (default 550)')
     g.add_argument('--frames', type=int, help='use the N sharpest prepared frames (default: all)')
+    g.add_argument('--skip', type=int, default=0,
+                   help='skip the S sharpest prepared frames first: --skip 4000 --frames 2000 uses sharpness '
+                        'ranks 4001-6000 (default 0)')
     g.add_argument('--outer', type=int, default=14, help='outer (object/wavefront) iterations (default 14)')
     g.add_argument('--jmax', type=int, default=15, help='highest Zernike (Noll) index fitted (default 15)')
+    g.add_argument('--lam-modes', type=float, default=1e-2,
+                   help='strength of the prior pulling each frame\'s Zernike coefficients toward zero '
+                        '(default 1e-2: about 0.2 rad rms per mode for a 64 px patch)')
     g.add_argument('--patch', type=int, default=64, help='patch size in px (default 64)')
     g.add_argument('--stride', type=int, default=32, help='patch spacing in px (default 32)')
     g.add_argument('--border', type=int, default=8, help='zero-weight patch border in px (default 8)')
@@ -86,9 +92,9 @@ def _telescope(args):
 
 
 def _deconv_kwargs(args):
-    return dict(telescope=_telescope(args), wavelengths_nm=args.wavelengths, n_frames=args.frames,
+    return dict(telescope=_telescope(args), wavelengths_nm=args.wavelengths, n_frames=args.frames, skip=args.skip,
                 tag=args.tag, patch=args.patch, stride=args.stride, border=args.border, j_max=args.jmax,
-                n_outer=args.outer, mu=args.mu, target_aperture_mm=args.target_aperture,
+                n_outer=args.outer, mu=args.mu, lam_modes=args.lam_modes, target_aperture_mm=args.target_aperture,
                 signal_threshold=args.threshold, device=args.device, align=args.align, log=_log)
 
 
@@ -105,7 +111,7 @@ def cmd_prep(args):
 
 def cmd_deconvolve(args):
     from .deconvolve import deconvolve
-    deconvolve(args.workdir, half=args.half, **_deconv_kwargs(args))
+    deconvolve(args.workdir, half=args.half, out_dir=args.out_dir, **_deconv_kwargs(args))
 
 
 def cmd_run(args):
@@ -185,6 +191,7 @@ def build_parser():
     p.add_argument('workdir', help='directory written by `prep`')
     p.add_argument('--half', choices=['all', 'even', 'odd'], default='all',
                    help='use all frames, or only the even/odd ones (for the FRC check)')
+    p.add_argument('--out-dir', help='write the results here instead of into workdir')
     _add_telescope_args(p)
     _add_deconv_args(p)
     p.set_defaults(func=cmd_deconvolve)

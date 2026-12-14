@@ -29,6 +29,11 @@ Outputs (in out_dir, stem = 'mfbd' + tag + '_even'/'_odd' when a half is selecte
                       blended forward model and noise sigma (raw mosaic) for the residual plot.
   {stem}_patches.csv  per-patch chi^2/N (raw, first and last iteration), wavefront rms, shift
                       rms and run time.
+  {stem}_frames.csv   per frame: rank in the stack, video frame number, sharpness score, and the
+                      median and maximum over patches of its final chi^2/N and of its rms
+                      wavefront. A frame the model fails on stands out by its chi^2/N, however
+                      blurred it is. The per-patch values are in the .npz (frame_chi2,
+                      frame_wavefront_rms: patches x frames).
   {stem}.json         parameters and a summary of the run.
   {stem}_comparison.png, {stem}_loss.png   diagnostic figures (plots.py), written at the end.
 Results are rewritten after every patch, so an interrupted run still leaves a usable image.
@@ -81,15 +86,19 @@ def _per_channel(value, n, name):
     return np.where(np.isnan(v), np.nanmean(v), v).astype(np.float32)
 
 
-def deconvolve(prep_dir, telescope: Telescope, wavelengths_nm=None, n_frames=None, half='all',
+def deconvolve(prep_dir, telescope: Telescope, wavelengths_nm=None, n_frames=None, skip=0, half='all',
                out_dir=None, tag='', patch=64, stride=32, border=8, j_max=15, n_outer=14,
-               cg_iter=25, mu=1e-3, target_aperture_mm=None, signal_threshold=0.1, device=None,
+               cg_iter=25, mu=1e-3, lam_modes=1e-2, target_aperture_mm=None, signal_threshold=0.1, device=None,
                align=True, plots=True, log=print):
     """Deconvolve the aligned stack in `prep_dir` patch by patch; returns a summary dict.
 
-    n_frames: use the n sharpest frames (default all). half: 'all', or 'even'/'odd' to use every
-    other frame (two independent reconstructions for the Fourier ring correlation check).
+    n_frames: use the n sharpest frames (default all). skip: first skip the `skip` sharpest frames,
+    so n_frames frames of sharpness rank skip+1 .. skip+n_frames are used (to measure what frames of
+    a given quality contribute). half: 'all', or 'even'/'odd' to use every other frame of that
+    selection (two independent reconstructions for the Fourier ring correlation check).
     align: rigidly align the output color channels to green (color cameras).
+    lam_modes: strength of the zero-mean Gaussian prior on each frame's Zernike coefficients (see
+    PatchMFBD.fit_wavefronts); larger pulls the fitted wavefronts toward a perfect telescope.
     plots: write the diagnostic figures at the end.
     """
     prep_dir = pathlib.Path(prep_dir)
@@ -107,7 +116,11 @@ def deconvolve(prep_dir, telescope: Telescope, wavelengths_nm=None, n_frames=Non
         raise ValueError('patch and stride must be even for a color camera (keeps the Bayer pattern)')
     device = select_device(device)
 
-    idx = np.arange(stack.shape[0] if n_frames is None else min(n_frames, stack.shape[0]))
+    n_stack = stack.shape[0]
+    skip = int(skip)
+    if not 0 <= skip < n_stack:
+        raise ValueError(f'skip={skip} but the prepared stack has {n_stack} frames')
+    idx = np.arange(skip, n_stack if n_frames is None else min(skip + n_frames, n_stack))
     if half == 'even':
         idx = idx[0::2]
     elif half == 'odd':
@@ -130,7 +143,7 @@ def deconvolve(prep_dir, telescope: Telescope, wavelengths_nm=None, n_frames=Non
     fill = bilinear_demosaic(mean, pattern).numpy() if bayer else mean[None]
 
     cut = [telescope.cutoff(lam) for lam in wl]
-    log(f'{K} frames ({half}), {H}x{W} px, {meta["camera"]}{" " + pattern if bayer else ""}, device {device}')
+    log(f'{K} frames ({half}{f", sharpness ranks {skip + 1}-{idx[-1] + 1}" if skip else ""}), {H}x{W} px, {meta["camera"]}{" " + pattern if bayer else ""}, device {device}')
     log('wavelengths ' + ', '.join(f'{lam:.0f}' for lam in wl) + ' nm -> cutoff D/lambda '
         + ', '.join(f'{c:.3f}' for c in cut) + ' cycles/px'
         + (' (undersampled: cutoff > 0.5)' if max(cut) > 0.5 else ''))
@@ -158,15 +171,18 @@ def deconvolve(prep_dir, telescope: Telescope, wavelengths_nm=None, n_frames=Non
     var_map = (masks_full * (gain[:, None, None] * np.clip(mean, 0, None)[None] + rvar[:, None, None])).sum(0)
     video_idx = meta.get('frame_indices')
     diag = dict(frame0=frame0, sigma0=np.sqrt(var_map).astype(np.float32), frame0_index=int(idx[0]),
-                frame0_video_index=int(video_idx[idx[0]]) if video_idx else -1, chi2_history=[], patch_yx=[])
+                frame0_video_index=int(video_idx[idx[0]]) if video_idx else -1, chi2_history=[], patch_yx=[],
+                frame_chi2=[], frame_wf=[],
+                video_idx=np.asarray(video_idx)[idx] if video_idx else np.full(K, -1),
+                scores=np.asarray(meta['scores'])[idx] if meta.get('scores') else np.full(K, np.nan))
     shift_only_outer = 3
 
     stem = f'mfbd{tag}' + ('' if half == 'all' else f'_{half}')
     params = dict(version=__version__, prep_dir=str(prep_dir.resolve()), camera=meta['camera'], pattern=pattern,
                   telescope=dict(aperture_mm=telescope.aperture_mm, obstruction_mm=telescope.obstruction_mm,
                                  pixel_scale_arcsec=telescope.pixel_scale_arcsec),
-                  wavelengths_nm=wl.tolist(), cutoff_cycles_per_px=cut, n_frames=K, half=half, patch=patch,
-                  stride=stride, border=border, j_max=j_max, n_outer=n_outer, cg_iter=cg_iter, mu=mu,
+                  wavelengths_nm=wl.tolist(), cutoff_cycles_per_px=cut, n_frames=K, skip=skip, half=half, patch=patch,
+                  stride=stride, border=border, j_max=j_max, n_outer=n_outer, cg_iter=cg_iter, mu=mu, lam_modes=lam_modes,
                   shift_only_outer=shift_only_outer, target_aperture_mm=target_aperture_mm or telescope.aperture_mm,
                   signal_threshold=signal_threshold, device=str(device), sky=sky.tolist(),
                   gain=gain.tolist(), read_variance=rvar.tolist(), align_channels=bool(align and bayer))
@@ -182,12 +198,14 @@ def deconvolve(prep_dir, telescope: Telescope, wavelengths_nm=None, n_frames=Non
         dec = PatchMFBD(frames_t, masks_patch, telescope, wl, gain=gain, read_variance=rvar, j_max=j_max,
                         border=border, target_aperture_mm=target_aperture_mm, device=device)
         dec.shifts = (init - init.mean(0)).to(dec.device)
-        hist = dec.run(n_outer=n_outer, cg_iter=cg_iter, mu=mu, shift_only_outer=shift_only_outer)
+        hist = dec.run(n_outer=n_outer, cg_iter=cg_iter, mu=mu, lam_modes=lam_modes, shift_only_outer=shift_only_outer)
         acc['t'][:, y:y + patch, x:x + patch] += dec.target_image().cpu().numpy() * wpatch
         acc['o'][:, y:y + patch, x:x + patch] += dec.obj.cpu().numpy() * wpatch
         acc['m'][y:y + patch, x:x + patch] += dec.model_frame(0).cpu().numpy() * wpatch
         acc['w_act'][y:y + patch, x:x + patch] += wpatch
         diag['chi2_history'].append(hist)
+        diag['frame_chi2'].append(dec.chi2_per_frame())
+        diag['frame_wf'].append(dec.frame_wavefront_rms())
         diag['patch_yx'].append((y, x))
         rows.append(dict(y=y, x=x, chi2_first=round(hist[0], 4), chi2=round(hist[-1], 4),
                          wavefront_rms_rad=round(dec.wavefront_rms(), 4), shift_rms_px=round(dec.shift_rms(), 4),
@@ -231,12 +249,23 @@ def _write(out_dir, stem, acc, diag, fill, planet, idx, rows, params, bayer, ela
              cutoff_cycles_per_px=np.asarray(params['cutoff_cycles_per_px']), channel_shifts=shifts,
              chi2_history=hist, patch_yx=np.asarray(diag['patch_yx'], int).reshape(-1, 2),
              frame0=diag['frame0'], model0=model0.astype(np.float32), sigma0=diag['sigma0'],
-             frame0_index=diag['frame0_index'], frame0_video_index=diag['frame0_video_index'])
+             frame0_index=diag['frame0_index'], frame0_video_index=diag['frame0_video_index'],
+             frame_chi2=np.asarray(diag['frame_chi2'], np.float32).reshape(-1, len(idx)),
+             frame_wavefront_rms=np.asarray(diag['frame_wf'], np.float32).reshape(-1, len(idx)))
     if rows:
         with open(out_dir / f'{stem}_patches.csv', 'w', newline='') as f:
             wr = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
             wr.writeheader()
             wr.writerows(rows)
+        fc, fw = np.asarray(diag['frame_chi2']), np.asarray(diag['frame_wf'])
+        with open(out_dir / f'{stem}_frames.csv', 'w', newline='') as f:
+            wr = csv.writer(f)
+            wr.writerow(['stack_index', 'video_frame', 'score', 'chi2_median', 'chi2_max',
+                         'wavefront_rms_median_rad', 'wavefront_rms_max_rad'])
+            for k in range(len(idx)):
+                wr.writerow([int(idx[k]), int(diag['video_idx'][k]), f"{diag['scores'][k]:.4f}",
+                             f'{np.median(fc[:, k]):.4f}', f'{fc[:, k].max():.4f}',
+                             f'{np.median(fw[:, k]):.4f}', f'{fw[:, k].max():.4f}'])
     scale = float(np.percentile(target[:, planet], 99.9)) if planet.any() else float(target.max())
     img = target / (scale if scale > 0 else 1.0)
     if bayer:
@@ -246,5 +275,8 @@ def _write(out_dir, stem, acc, diag, fill, planet, idx, rows, params, bayer, ela
     chi = [r['chi2'] for r in rows]
     summary = dict(params, patches_done=len(rows), median_chi2=round(float(np.median(chi)), 4) if chi else None,
                    max_chi2=round(float(np.max(chi)), 4) if chi else None, minutes=round(elapsed / 60, 2),
+                   frame_chi2_percentiles_50_90_99_max=(
+                       [round(float(v), 4) for v in np.percentile(np.median(diag['frame_chi2'], axis=0), [50, 90, 99, 100])]
+                       if diag['frame_chi2'] else None),
                    tiff_scale=scale, channel_shifts_px=np.round(shifts, 3).tolist())
     (out_dir / f'{stem}.json').write_text(json.dumps(summary, indent=1))
